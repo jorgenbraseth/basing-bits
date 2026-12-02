@@ -1,6 +1,6 @@
 # basing-bits
 
-Procedural scatter terrain for 28mm miniature bases and dioramas: gnarled dead trees, animal skulls, ribcages, barrels, crates, fences, shipping containers, rocks and textured base toppers. Every piece comes out as a closed, printable STL with a flat bottom, ready to glue onto a base.
+Procedural scatter terrain for 28mm miniature bases and dioramas: gnarled dead trees, animal skulls, ribcages, barrels, crates, fences, shipping containers, rocks, textured base toppers, and texture rollers for pressing patterns into clay. Every piece comes out as a closed, printable STL with a flat bottom, ready to glue onto a base.
 
 ## The web generator
 
@@ -17,6 +17,7 @@ Procedural scatter terrain for 28mm miniature bases and dioramas: gnarled dead t
 | Props | Barrel, barrel on its side, broken barrel, crate, smashed crate, stacked crates, post-and-rail fence, picket fence, broken fence (fences: 1–5 bays, each about 2.3 m), shipping containers: 20 ft, 40 ft, opened, wrecked and half buried |
 | Rocks | Boulder, rock cluster, scree (loose stones), layered sandstone outcrop, hoodoo (rock pillar with cap); size, roughness, angularity |
 | Bases | Textured toppers cut to the top surface of a base: cobblestones, wooden planks, flagstones, cracked earth, sand and pebbles, industrial deck plate, floor tiles, gravel and dirt |
+| Rollers | Texture rollers with the same eight ground textures, to roll over clay, putty or air-drying modelling paste (radius, length, relief depth, pattern size, axle hole) |
 
 ### Composing a scene
 
@@ -49,9 +50,20 @@ The 25, 32, 40, 50 and 60 mm tops are measured values, given identically by [Cus
 
 The **Rotation** slider (0–180°) turns the ground pattern about the centre of the base, for example to run planks or tile lines along an oval or at 45° to the front of the model. The outline never moves.
 
+### Texture rollers
+
+A roller is a cylinder with a ground texture all the way round. Roll it over clay or putty and it leaves the texture behind, as a strip as long as you like. The view shows the roller lying on a strip of clay as it would look after a few turns, with a tick at the end of each turn, so you can see the result before printing.
+
+- **Radius** sets how much clay one turn covers (2π × radius, about 72 mm at the default 12 mm). The texture repeats exactly once per turn, so a larger radius makes the repeat longer and harder to spot. **Pattern size** sets how big the stones, tiles or planks are; sizes are nudged slightly so a whole number fit around the roller and the seam doesn't show.
+- The roller is the negative of the texture and mirrored, like a stamp: what should stand up in the clay is cut into the roller. The clay strip in the view is what you get.
+- **Axle hole** (off by default) puts a hole along the axis for a dowel, skewer or pencil to use as a handle.
+- The STL stands upright on one flat end, ready to print. **Add piece to scene** is off for rollers, since they're tools rather than terrain.
+
 ### How it works
 
 Each piece is a set of primitives (tapered capsules, ellipsoids, and custom distance functions for the barrels and crates), combined into one signed distance field with smooth blends and subtractions. Bark is 3D noise stretched along each branch's direction, so it has no UV seams or poles. Rocks are ellipsoids cut by random planes (fracture faces), with fractal erosion and, for sandstone, ledges per layer. The field is meshed with surface nets, smoothed with Taubin smoothing (which doesn't shrink the piece, and keeps the ground cut flat), and cleaned of sealed internal voids and loose bits.
+
+Rollers skip the distance field: the radius at each angle and height comes straight from the ground texture, which is made periodic around the roller (cell grids wrap, and noise is sampled on a circle), and the mesh is built directly as a closed cylinder.
 
 The mesh is closed and outward-facing. A handful of edges per piece can be shared by four triangles (pinch points); PrusaSlicer, Chitubox, Lychee and Cura repair these automatically.
 
