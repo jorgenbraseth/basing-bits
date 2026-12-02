@@ -768,52 +768,75 @@ const GEN = (() => {
   ];
 
   // 2D cellular (Worley) noise: nearest and second-nearest feature points in a jittered grid.
-  function worley(x, y, seed, jitter = 0.8, rowShift = 0) {
+  // period > 0 makes it repeat every `period` cells along x (for rollers); wx is the feature x
+  // wrapped into [0, period), so per-cell hashes match across the seam.
+  function worley(x, y, seed, jitter = 0.8, rowShift = 0, period = 0) {
     const xi = Math.floor(x), yi = Math.floor(y);
-    let f1 = 1e9, f2 = 1e9, id = 0, cx = 0, cy = 0;
+    let f1 = 1e9, f2 = 1e9, id = 0, cx = 0, cy = 0, wx = 0;
     for (let dj = -1; dj <= 1; dj++) for (let di = -2; di <= 2; di++) {
       const gy = yi + dj, sh = rowShift && (gy & 1) ? rowShift : 0, gx = Math.floor(x - sh) + di;
-      const px = gx + sh + 0.5 + jitter * (hash3(gx, gy, seed) - 0.5), py = gy + 0.5 + jitter * (hash3(gx, gy, seed + 1) - 0.5);
+      const hx = period ? ((gx % period) + period) % period : gx;
+      const px = gx + sh + 0.5 + jitter * (hash3(hx, gy, seed) - 0.5), py = gy + 0.5 + jitter * (hash3(hx, gy, seed + 1) - 0.5);
       const dx = x - px, dy = y - py, dd = Math.sqrt(dx * dx + dy * dy);
-      if (dd < f1) { f2 = f1; f1 = dd; id = hash3(gx, gy, seed + 2); cx = px; cy = py; } else if (dd < f2) f2 = dd;
+      if (dd < f1) { f2 = f1; f1 = dd; id = hash3(hx, gy, seed + 2); cx = px; cy = py; wx = px + (hx - gx); } else if (dd < f2) f2 = dd;
     }
-    return { f1, f2, e: (f2 - f1) * 0.5, id, cx, cy };
+    return { f1, f2, e: (f2 - f1) * 0.5, id, cx, cy, wx };
   }
 
-  function groundHeight(type, rng, { relief = 1, psize = 1, a, b }) {
-    const seed = rng.int(1, 1e6), R = relief, S = psize;
+  // Ground height functions h(x, y) in mm. With wrap = W (> 0) every pattern repeats exactly every
+  // W mm along x, so it closes seamlessly around a roller: cell sizes along x are nudged so a whole
+  // number fit, per-cell hashes wrap, and noise is sampled on a circle (a cylinder in noise space).
+  function groundHeight(type, rng, { relief = 1, psize = 1, a, b, wrap = 0 }) {
+    const seed = rng.int(1, 1e6), R = relief, S = psize, W = wrap;
     rng.uniform(0, Math.PI);                                      // was a random pattern angle; the Rotation control sets it now
     const ca = 1, sa = 0;
     const rot = (x, y) => [x * ca + y * sa, -x * sa + y * ca];
+    const cells = (s) => W ? Math.max(1, Math.round(W / s)) : 0;  // whole cells around the roller
+    const fit = (s) => W ? W / cells(s) : s;                       // cell size nudged to fit
+    const wrapI = (i, n) => n ? ((i % n) + n) % n : i;
+    const TAU = 2 * Math.PI;
+    // value noise at frequency (fx, fy) per mm; periodic in x when wrapping
+    const nz = (x, y, s, fx, fy = fx) => {
+      if (!W) return vnoise(x * fx, y * fy, s);
+      const t = TAU * x / W, r = W * fx / TAU, o = (s % 9973) * 1.618;
+      return vnoise(r * Math.cos(t) + o, r * Math.sin(t) - o * 0.5, y * fy + (s % 7919) * 0.731);
+    };
+    const fb = (x, y, s, oct, f, ox = 0) => {
+      if (!W) return fbm(x * f + ox, y * f, s, oct);
+      let v = 0, am = 0.5, fr = f, n = 0;
+      for (let i = 0; i < oct; i++) { v += am * nz(x, y, s + i * 317 + ox * 7, fr); n += am; am *= 0.5; fr *= 2.03; }
+      return v / n;
+    };
+    const wdx = (dx) => W ? dx - W * Math.round(dx / W) : dx;    // shortest x offset across the seam
     if (type === 'cobble') {                                        // domed stones in offset rows
-      const sx = 3.0 * S, sy = 2.4 * S;
+      const sx = fit(3.0 * S), sy = 2.4 * S, n = cells(3.0 * S);
       return (x, y) => {
-        const [u, v] = rot(x, y), w = worley(u / sx, v / sy, seed, 0.5, 0.5);
+        const [u, v] = rot(x, y), w = worley(u / sx, v / sy, seed, 0.5, 0.5, n);
         const dome = Math.sqrt(Math.max(0, 1 - 0.75 * Math.min(1, w.f1 / 0.62) ** 2));   // rounded, pillow-like tops
-        return R * (0.15 + (0.6 + 0.18 * w.id) * sstep(w.e / 0.2) * dome + 0.05 * (vnoise(x * 2.5, y * 2.5, seed) - 0.5));
+        return R * (0.15 + (0.6 + 0.18 * w.id) * sstep(w.e / 0.2) * dome + 0.05 * (nz(x, y, seed, 2.5) - 0.5));
       };
     }
     if (type === 'flagstone') {                                     // big irregular slabs, each slightly tilted
-      const sc = 6.5 * S;
+      const sc = 6.5 * S, scx = fit(sc), n = cells(sc);
       return (x, y) => {
-        const w = worley(x / sc, y / sc, seed, 0.9);
-        const tx = (hash3(Math.floor(w.cx * 97), Math.floor(w.cy * 89), seed) - 0.5) * 0.06, ty = (hash3(Math.floor(w.cx * 61), Math.floor(w.cy * 53), seed) - 0.5) * 0.06;
+        const w = worley(x / scx, y / sc, seed, 0.9, 0, n);
+        const tx = (hash3(Math.floor(w.wx * 97), Math.floor(w.cy * 89), seed) - 0.5) * 0.06, ty = (hash3(Math.floor(w.wx * 61), Math.floor(w.cy * 53), seed) - 0.5) * 0.06;
         const sunk = w.id < 0.08 ? -0.25 : 0;
-        const top = 0.55 + 0.12 * w.id + sunk + tx * (x - w.cx * sc) + ty * (y - w.cy * sc);
-        return R * (0.12 + Math.max(0, top) * sstep(w.e / 0.045) + 0.04 * (vnoise(x * 1.8, y * 1.8, seed) - 0.5));
+        const top = 0.55 + 0.12 * w.id + sunk + tx * wdx(x - w.cx * scx) + ty * (y - w.cy * sc);
+        return R * (0.12 + Math.max(0, top) * sstep(w.e / 0.045) + 0.04 * (nz(x, y, seed, 1.8) - 0.5));
       };
     }
     if (type === 'planks') {                                        // floorboards with butt joints, nails, a few gone
       const pw = 2.6 * S, gap = 0.22, nail = 0.17;
       return (x, y) => {
         const [u, v] = rot(x, y), k = Math.floor(v / pw), fv = v - k * pw;
-        const len = (12 + 9 * hash3(k, 7, seed)) * S, off = hash3(k, 3, seed) * len;
+        const len0 = (12 + 9 * hash3(k, 7, seed)) * S, nb = cells(len0), len = fit(len0), off = hash3(k, 3, seed) * len;
         const j = Math.floor((u + off) / len), fu = u + off - j * len;
-        const pid = hash3(k, j, seed + 5);
+        const pid = hash3(k, wrapI(j, nb), seed + 5);
         if (pid < 0.05) return R * 0.08;                             // missing board
         const edge = Math.min(fv, pw - fv, fu, len - fu);
         let h = 0.5 + 0.08 * (pid - 0.5) + 0.03 * Math.sin(fu / len * Math.PI);   // slight warp
-        h += 0.06 * (vnoise(u * 0.35, v * 3.5, seed + k) - 0.5);    // grain along the board
+        h += 0.06 * (nz(u, v, seed + k, 0.35, 3.5) - 0.5);          // grain along the board
         for (const nu of [0.55, len - 0.55]) for (const nv of [pw * 0.28, pw * 0.72]) {
           const r = Math.hypot(fu - nu, fv - nv); if (r < nail) h += 0.06 * (1 - (r / nail) ** 2);
         }
@@ -821,12 +844,12 @@ const GEN = (() => {
       };
     }
     if (type === 'cracked') {                                       // dried mud: curled plates, deep cracks
-      const sc = 3.6 * S;
+      const sc = 3.6 * S, sx1 = fit(sc), n1 = cells(sc), sx2 = fit(sc * 0.62), n2 = cells(sc * 0.62);
       return (x, y) => {
-        const w = worley(x / sc, y / sc, seed, 0.95), w2 = worley(x / (sc * 0.62), y / (sc * 0.62), seed + 11, 0.95);
+        const w = worley(x / sx1, y / sc, seed, 0.95, 0, n1), w2 = worley(x / sx2, y / (sc * 0.62), seed + 11, 0.95, 0, n2);
         const crack = sstep(w.e / 0.05), fine = 1 - 0.25 * (1 - sstep(w2.e / 0.025)) * (w2.id < 0.45 ? 1 : 0);   // only some cells get fine cracks
         const curl = 0.12 * sstep(1 - w.e / 0.18);                  // edges curl up a little
-        return R * (0.1 + (0.45 + 0.1 * w.id + curl) * crack * fine + 0.05 * (fbm(x * 0.8, y * 0.8, seed, 3) - 0.5));
+        return R * (0.1 + (0.45 + 0.1 * w.id + curl) * crack * fine + 0.05 * (fb(x, y, seed, 3, 0.8) - 0.5));
       };
     }
     if (type === 'sand') {                                          // wind ripples with scattered pebbles and a few rocks
@@ -834,72 +857,76 @@ const GEN = (() => {
         const t = rng.uniform(0, 2 * Math.PI), rr = Math.sqrt(rng.uniform(0.1, 0.7));
         return { x: Math.cos(t) * a * rr, y: Math.sin(t) * b * rr, r: rng.uniform(1.4, 2.8) * S, h: rng.uniform(0.9, 1.6) };
       });
+      const kr = W ? TAU * Math.max(1, Math.round(W * 2.6 / S / TAU)) / W : 2.6 / S;   // ripple wavenumber
+      const pc = fit(1.6 * S), pn = cells(1.6 * S);
       return (x, y) => {
         const [u] = rot(x, y);
-        let h = 0.35 + 0.1 * Math.sin(u * 2.6 / S + 1.6 * fbm(x * 0.25, y * 0.25, seed, 2)) + 0.08 * (fbm(x * 0.6, y * 0.6, seed + 3, 3) - 0.5);
-        const w = worley(x / (1.6 * S), y / (1.6 * S), seed + 7, 0.9);
+        let h = 0.35 + 0.1 * Math.sin(u * kr + 1.6 * fb(x, y, seed, 2, 0.25)) + 0.08 * (fb(x, y, seed + 3, 3, 0.6) - 0.5);
+        const w = worley(x / pc, y / (1.6 * S), seed + 7, 0.9, 0, pn);
         if (w.id < 0.3) { const pr = (0.22 + 0.3 * w.id) ; if (w.f1 < pr) h = Math.max(h, 0.3 + 0.9 * Math.sqrt(pr * pr - w.f1 * w.f1) * 1.6 * S); }
         for (const r of rocks) {
-          const dd = Math.hypot(x - r.x, y - r.y) / r.r;
-          if (dd < 1.15) h = Math.max(h, 0.25 + r.h * Math.sqrt(Math.max(0, 1 - dd * dd)) * (1 + 0.25 * (vnoise(x * 1.5, y * 1.5, seed + 9) - 0.5)));
+          const dd = Math.hypot(wdx(x - r.x), y - r.y) / r.r;
+          if (dd < 1.15) h = Math.max(h, 0.25 + r.h * Math.sqrt(Math.max(0, 1 - dd * dd)) * (1 + 0.25 * (nz(x, y, seed + 9, 1.5) - 0.5)));
         }
         return R * h;
       };
     }
     if (type === 'tiles') {                                         // square floor tiles: grout, a few cracked, chipped or missing
       const T = rng.uniform(4.2, 5.4) * S, g = 0.13; rng.choice([0, 1]); rng.normal(0, 0.03); const ta = 0;   // angle comes from Rotation
-      const tc = Math.cos(ta), ts = Math.sin(ta);
+      const tc = Math.cos(ta), ts = Math.sin(ta), Tu = fit(T), nt = cells(T);
       return (x, y) => {
         const u = x * tc + y * ts, v = -x * ts + y * tc;
-        const iu = Math.floor(u / T), iv = Math.floor(v / T), fu = u - iu * T, fv = v - iv * T;
-        const id = hash3(iu, iv, seed), edge = Math.min(fu, T - fu, fv, T - fv);
-        if (id < 0.04) return R * (0.1 + 0.08 * fbm(x * 1.2, y * 1.2, seed + 5, 2));   // missing tile: rough bed
-        let h = 0.42 + 0.05 * (hash3(iu, iv, seed + 1) - 0.5);
+        const iu = Math.floor(u / Tu), iv = Math.floor(v / T), fu = u - iu * Tu, fv = v - iv * T, ju = wrapI(iu, nt);
+        const id = hash3(ju, iv, seed), edge = Math.min(fu, Tu - fu, fv, T - fv);
+        if (id < 0.04) return R * (0.1 + 0.08 * fb(x, y, seed + 5, 2, 1.2));   // missing tile: rough bed
+        let h = 0.42 + 0.05 * (hash3(ju, iv, seed + 1) - 0.5);
         if (id < 0.13) {                                              // cracked straight across, one half sunk a little
-          const ca = hash3(iu, iv, seed + 2) * Math.PI, nx = Math.cos(ca), ny = Math.sin(ca);
-          const side = (fu - T / 2) * nx + (fv - T / 2) * ny + 0.4 * (vnoise(fu * 2, fv * 2, seed) - 0.5);
+          const ca = hash3(ju, iv, seed + 2) * Math.PI, nx = Math.cos(ca), ny = Math.sin(ca);
+          const side = (fu - Tu / 2) * nx + (fv - T / 2) * ny + 0.4 * (vnoise(fu * 2, fv * 2, seed) - 0.5);
           h -= 0.28 * (1 - sstep(Math.abs(side) / 0.1)) + (side > 0 ? 0.05 : 0);
         } else if (id < 0.24) {                                       // chipped corner
-          const cu = hash3(iu, iv, seed + 3) < 0.5 ? 0 : T, cv = hash3(iu, iv, seed + 4) < 0.5 ? 0 : T;
+          const cu = hash3(ju, iv, seed + 3) < 0.5 ? 0 : Tu, cv = hash3(ju, iv, seed + 4) < 0.5 ? 0 : T;
           const cr = Math.hypot(fu - cu, fv - cv) + 0.25 * (vnoise(fu * 3, fv * 3, seed + 6) - 0.5);
           if (cr < 1.1 * S) h = Math.min(h, 0.18 + 0.2 * sstep((cr - 0.7 * S) / (0.4 * S)));
         }
-        h += 0.02 * (vnoise(x * 3, y * 3, seed + 8) - 0.5);
+        h += 0.02 * (nz(x, y, seed + 8, 3) - 0.5);
         return R * (0.1 + h * sstep((edge - g) / 0.1));
       };
     }
     if (type === 'gravel') {                                        // dirt with patches of mixed gravel and a few bigger stones
+      const layers = [[0.85 * S, 0.42, 0.32, 3, 0.25, 0.7], [1.6 * S, 0.4, 0.45, 4, 0.1, 0.4], [3.2 * S, 0.38, 0.7, 5, 0.12, 0]]
+        .map(([c, rr, hh, sd, d0, d1]) => ({ cell: c, cx: fit(c), n: cells(c), rr, hh, sd, d0, d1 }));
       return (x, y) => {
-        let h = 0.28 + 0.16 * (fbm(x * 0.3, y * 0.3, seed, 3) - 0.5) * 2 + 0.04 * (vnoise(x * 3, y * 3, seed + 1) - 0.5);
-        const patch = fbm(x * 0.12 + 50, y * 0.12, seed + 2, 2);      // where the gravel gathers
-        for (const [cell, dens, rr, hh, sd] of [[0.85 * S, 0.25 + 0.7 * patch, 0.42, 0.32, 3], [1.6 * S, 0.1 + 0.4 * patch, 0.4, 0.45, 4], [3.2 * S, 0.12, 0.38, 0.7, 5]]) {
-          const w = worley(x / cell, y / cell, seed + sd, 0.9);
-          if (w.id >= dens) continue;
-          const r = rr * (0.7 + 0.6 * hash3(Math.floor(w.cx * 31), Math.floor(w.cy * 37), seed + sd));
+        let h = 0.28 + 0.16 * (fb(x, y, seed, 3, 0.3) - 0.5) * 2 + 0.04 * (nz(x, y, seed + 1, 3) - 0.5);
+        const patch = fb(x, y, seed + 2, 2, 0.12, 50);                // where the gravel gathers
+        for (const L of layers) {
+          const w = worley(x / L.cx, y / L.cell, seed + L.sd, 0.9, 0, L.n);
+          if (w.id >= L.d0 + L.d1 * patch) continue;
+          const r = L.rr * (0.7 + 0.6 * hash3(Math.floor(w.wx * 31), Math.floor(w.cy * 37), seed + L.sd));
           if (w.f1 < r) {
             const dome = Math.sqrt(1 - (w.f1 / r) ** 2);
-            const facet = 0.85 + 0.15 * (vnoise(x * 5 / cell, y * 5 / cell, seed + sd) - 0.5) * 2;   // slightly angular tops
-            h = Math.max(h, 0.15 + hh * Math.min(dome * 1.3, 1) * facet * (cell / (0.85 * S)) ** 0.35);
+            const facet = 0.85 + 0.15 * (nz(x, y, seed + L.sd, 5 / L.cx, 5 / L.cell) - 0.5) * 2;   // slightly angular tops
+            h = Math.max(h, 0.15 + L.hh * Math.min(dome * 1.3, 1) * facet * (L.cell / (0.85 * S)) ** 0.35);
           }
         }
         return R * h;
       };
     }
     // 'deck': industrial plate panels with tread pattern and rivets
-    const P = rng.uniform(10, 14) * S, sp = 1.5 * S;
+    const P0 = rng.uniform(10, 14) * S, P = fit(P0), np = cells(P0), sp = 1.5 * S;
     return (x, y) => {
       const [u, v] = rot(x, y);
-      const pu = Math.floor(u / P), pv = Math.floor(v / P), fu = u - pu * P, fv = v - pv * P;
-      const seam = Math.min(fu, P - fu, fv, P - fv);
-      const plain = hash3(pu, pv, seed) < 0.3;
-      let h = 0.45 + (hash3(pu, pv, seed + 1) - 0.5) * 0.06;
+      const pu = Math.floor(u / P), pv = Math.floor(v / P0), fu = u - pu * P, fv = v - pv * P0, qu = wrapI(pu, np);
+      const seam = Math.min(fu, P - fu, fv, P0 - fv);
+      const plain = hash3(qu, pv, seed) < 0.3;
+      let h = 0.45 + (hash3(qu, pv, seed + 1) - 0.5) * 0.06;
       if (!plain) {                                                 // diamond tread: lozenges alternating direction
         const cu = Math.floor(fu / sp), cv = Math.floor(fv / sp), lu = fu - (cu + 0.5) * sp, lv = fv - (cv + 0.5) * sp;
         const flip = (cu + cv) & 1, q = flip ? (Math.abs(lu + lv) / (0.95 * sp) + Math.abs(lu - lv) / (0.3 * sp)) : (Math.abs(lu - lv) / (0.95 * sp) + Math.abs(lu + lv) / (0.3 * sp));
         h += 0.13 * sstep((1 - q) / 0.25);
       }
       const ri = 0.6 * S, rs = 2.2 * S;                              // rivets along panel edges
-      const ru = Math.min(fu, P - fu), rv = Math.min(fv, P - fv);
+      const ru = Math.min(fu, P - fu), rv = Math.min(fv, P0 - fv);
       let rd = 1e9;
       if (ru < ri + 0.4) rd = Math.min(rd, Math.hypot(ru - ri, ((fv + rs / 2) % rs) - rs / 2));
       if (rv < ri + 0.4) rd = Math.min(rd, Math.hypot(rv - ri, ((fu + rs / 2) % rs) - rs / 2));
@@ -941,6 +968,101 @@ const GEN = (() => {
     return { field: { F, nx, ny, nz }, lo, voxel, size: [w, dpt] };
   }
 
+  // ======================================================================
+  // Terrain rollers: a cylinder carrying a ground texture that repeats exactly once per turn,
+  // to roll over clay or putty. Built straight as a mesh (radius = f(angle, z)), axis along Z.
+  // The roller is the negative of the imprint: what should stand up in the clay is cut into the
+  // roller, and the pattern is mirrored, like a stamp. Rolling towards +x with the roller's
+  // axis along y, the point at angle t touches the clay at x = Rp * (pi/2 - t) (mod one turn).
+  // ======================================================================
+  function buildRoller(model, rng, o) {
+    const Ro = o.radius ?? 12, L = o.length ?? 40, relief = o.relief ?? 1, quality = o.quality ?? 1;
+    const Rp = Math.max(2, Ro - 0.5 * relief);                       // pitch radius: about mid-depth of the texture
+    const C = 2 * Math.PI * Rp;                                     // one turn of the roller = one repeat in the clay
+    const h = groundHeight(MODELS[model].ground, rng, { relief, psize: o.psize ?? 1, a: C / 2, b: L / 2, wrap: C });
+    let step = 0.08 / quality;
+    while ((C / step) * (L / step) > 4e6) step *= 1.1;
+    const nu = Math.max(16, Math.ceil(C / step / 4) * 4), nz = Math.max(2, Math.ceil(L / step) + 1);
+    const H = new Float32Array(nu * nz);                            // H[j * nu + k]: height at u = k * C / nu, y = z_j - L / 2
+    let hmin = Infinity, hmax = -Infinity;
+    for (let j = 0; j < nz; j++) {
+      const y = j * L / (nz - 1) - L / 2;
+      for (let k = 0; k < nu; k++) { const v = h(k * C / nu, y); H[j * nu + k] = v; if (v < hmin) hmin = v; if (v > hmax) hmax = v; }
+    }
+    const depth = hmax - hmin, Rcore = Ro - depth;
+    let hr = (o.axle ?? 0) / 2;
+    if (hr > 0) hr = Math.min(hr, Rcore - 1.5);
+    if (hr < 0.4) hr = 0;
+    const cham = Math.min(0.5, L / 8);                              // soften the two end edges
+    const nOuter = nu * nz, nInner = hr ? 2 * nu : 2;
+    const P = new Float32Array((nOuter + nInner) * 3), I = [];
+    for (let j = 0; j < nz; j++) {
+      const z = j * L / (nz - 1), e = Math.max(0, cham - Math.min(z, L - z));
+      for (let i = 0; i < nu; i++) {
+        const k = ((nu / 4 - i) % nu + nu) % nu;                  // u = Rp * (pi/2 - t), mod one turn
+        const r = Math.max(Ro - (H[j * nu + k] - hmin) - e, (hr || 0) + 0.5);
+        const t = 2 * Math.PI * i / nu, q = (j * nu + i) * 3;
+        P[q] = r * Math.cos(t); P[q + 1] = r * Math.sin(t); P[q + 2] = z;
+      }
+    }
+    const ov = (i, j) => j * nu + (i % nu);
+    for (let j = 0; j < nz - 1; j++) for (let i = 0; i < nu; i++) {
+      const a = ov(i, j), b = ov(i + 1, j), c = ov(i + 1, j + 1), d = ov(i, j + 1);
+      I.push(a, b, c, a, c, d);
+    }
+    const top = nz - 1;
+    if (hr) {                                                       // axle hole: annular ends and an inner wall
+      for (let s = 0; s < 2; s++) for (let i = 0; i < nu; i++) {
+        const t = 2 * Math.PI * i / nu, q = (nOuter + s * nu + i) * 3;
+        P[q] = hr * Math.cos(t); P[q + 1] = hr * Math.sin(t); P[q + 2] = s ? L : 0;
+      }
+      const iv = (i, s) => nOuter + s * nu + (i % nu);
+      for (let i = 0; i < nu; i++) {
+        I.push(iv(i, 0), iv(i + 1, 0), ov(i + 1, 0), iv(i, 0), ov(i + 1, 0), ov(i, 0));               // bottom, facing -z
+        I.push(iv(i, 1), ov(i, top), ov(i + 1, top), iv(i, 1), ov(i + 1, top), iv(i + 1, 1));       // top, facing +z
+        I.push(iv(i, 0), iv(i + 1, 1), iv(i + 1, 0), iv(i, 0), iv(i, 1), iv(i + 1, 1));             // hole wall, facing the axis
+      }
+    } else {
+      const cb = nOuter, ct = nOuter + 1;
+      P[ct * 3 + 2] = L;
+      for (let i = 0; i < nu; i++) { I.push(cb, ov(i + 1, 0), ov(i, 0)); I.push(ct, ov(i, top), ov(i + 1, top)); }
+    }
+
+    // Preview of the clay after rolling: a strip of whole turns, then untouched clay where the roller stands.
+    const T0 = 3, turns = Math.max(C <= 200 ? 2 : 1, Math.min(6, Math.round(150 / C)));
+    const W = turns * C, ahead = Ro + 6, Wt = W + ahead;
+    let st = Math.max(1, Math.ceil(Math.sqrt((nu * turns) * nz / 6e5)));
+    const ku = Math.ceil(nu * turns / st), dx = W / ku, kx = ku + Math.ceil(ahead / dx) + 1, ky = Math.ceil((nz - 1) / st) + 1;
+    const IP = new Float32Array(kx * ky * 3), II = [];
+    for (let j = 0; j < ky; j++) {
+      const jj = Math.min(nz - 1, j * st), y = jj * L / (nz - 1) - L / 2;
+      for (let i = 0; i < kx; i++) {
+        const x = Math.min(Wt, i * dx), q = (j * kx + i) * 3;
+        const z = i <= ku ? H[jj * nu + Math.round(x / C * nu) % nu] - hmin : depth;
+        IP[q] = x; IP[q + 1] = y; IP[q + 2] = T0 + z;
+      }
+    }
+    for (let j = 0; j < ky - 1; j++) for (let i = 0; i < kx - 1; i++) {
+      const a = j * kx + i; II.push(a, a + 1, a + 1 + kx, a, a + 1 + kx, a + kx);
+    }
+    const sk = [], base = kx * ky, SP = [];                         // skirts down to the table (display only)
+    const edgeLoop = [];
+    for (let i = 0; i < kx; i++) edgeLoop.push(i);
+    for (let j = 1; j < ky; j++) edgeLoop.push(j * kx + kx - 1);
+    for (let i = kx - 2; i >= 0; i--) edgeLoop.push((ky - 1) * kx + i);
+    for (let j = ky - 2; j >= 0; j--) edgeLoop.push(j * kx);
+    edgeLoop.forEach((v, n) => {
+      SP.push(IP[v * 3], IP[v * 3 + 1], IP[v * 3 + 2], IP[v * 3], IP[v * 3 + 1], 0);
+      if (n) { const a = base + (n - 1) * 2, b = base + n * 2; sk.push(a, a + 1, b + 1, a, b + 1, b); }
+    });
+    const imprintP = new Float32Array(IP.length + SP.length); imprintP.set(IP); imprintP.set(SP, IP.length);
+    return {
+      positions: P, indices: Uint32Array.from(I), size: [2 * Ro, 2 * Ro, L], voxel: step,
+      roller: { radius: Ro, core: Rcore, hole: 2 * hr, length: L, repeat: C, depth, turns, stripLength: W, clayTop: T0,
+        imprint: { positions: imprintP, indices: Uint32Array.from(II.concat(sk)), size: [Wt, L, T0 + depth] } },
+    };
+  }
+
   const MODELS = {
     tree:           { group: 'Trees', label: 'Dead tree', kind: 'tree' },
     skull_longhorn: { group: 'Skulls', label: 'Longhorn steer skull', fn: (r) => bovineSkull(r, 'longhorn') },
@@ -975,6 +1097,14 @@ const GEN = (() => {
     base_deck:      { group: 'Bases', label: 'Industrial deck plate', ground: 'deck', baseTopper: true },
     base_tiles:     { group: 'Bases', label: 'Floor tiles', ground: 'tiles', baseTopper: true },
     base_gravel:    { group: 'Bases', label: 'Gravel and dirt', ground: 'gravel', baseTopper: true },
+    roller_cobble:  { group: 'Rollers', label: 'Cobblestones', ground: 'cobble', roller: true },
+    roller_planks:  { group: 'Rollers', label: 'Wooden planks', ground: 'planks', roller: true },
+    roller_flagstone:{ group: 'Rollers', label: 'Flagstones', ground: 'flagstone', roller: true },
+    roller_cracked: { group: 'Rollers', label: 'Cracked earth', ground: 'cracked', roller: true },
+    roller_sand:    { group: 'Rollers', label: 'Sand and pebbles', ground: 'sand', roller: true },
+    roller_deck:    { group: 'Rollers', label: 'Industrial deck plate', ground: 'deck', roller: true },
+    roller_tiles:   { group: 'Rollers', label: 'Floor tiles', ground: 'tiles', roller: true },
+    roller_gravel:  { group: 'Rollers', label: 'Gravel and dirt', ground: 'gravel', roller: true },
     rock_boulder:   { group: 'Rocks', label: 'Boulder', fn: rockBoulder, rock: true },
     rock_cluster:   { group: 'Rocks', label: 'Rock cluster', fn: rockCluster, rock: true },
     rock_scree:     { group: 'Rocks', label: 'Scree (loose stones)', fn: rockScree, rock: true, keepAll: true },
@@ -1255,6 +1385,7 @@ const GEN = (() => {
   function generate(model, seed, o = {}) {
     const m = MODELS[model]; if (!m) throw new Error('Unknown model ' + model);
     const rng = makeRng(seed), quality = o.quality ?? 1;
+    if (m.roller) return buildRoller(model, rng, o);
     if (m.baseTopper) {                                              // ground plates: heightfield straight into the grid
       const bf = buildBaseField(model, rng, o);
       let mesh = surfaceNets(bf.field, bf.lo, bf.voxel);

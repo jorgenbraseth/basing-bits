@@ -41,9 +41,9 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 0; }
 .row > * { min-width: 0; }
 .seg { display: grid; grid-template-columns: repeat(3, 1fr); border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; }
 .seg.four { grid-template-columns: repeat(4, 1fr); }
-.seg.six { grid-template-columns: repeat(3, 1fr); }
-.seg.six button:nth-child(-n+3) { border-bottom: 1px solid var(--line); }
-.seg.six button:nth-child(3n) { border-right: 0; }
+.seg.six { grid-template-columns: repeat(4, 1fr); }
+.seg.six button:nth-child(-n+4) { border-bottom: 1px solid var(--line); }
+.seg.six button:nth-child(4n) { border-right: 0; }
 .seg button { border: 0; border-right: 1px solid var(--line); background: var(--bg); color: var(--fg); font: 500 13px var(--font-body); padding: 8px 4px; cursor: pointer; }
 .seg button:last-child { border-right: 0; }
 .seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--fg); box-shadow: inset 0 -2px 0 var(--accent); }
@@ -115,7 +115,7 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 0; }
   <aside class="rail">
     <header class="brand">
       <h1>Basing bits</h1>
-      <p>Dead trees, skulls, ribcages, barrels, crates, fences, shipping containers, rocks and textured base toppers for 28mm miniatures. Everything is generated in your browser and exported as printable STL.</p>
+      <p>Dead trees, skulls, ribcages, barrels, crates, fences, shipping containers, rocks, textured base toppers and texture rollers for 28mm miniatures. Everything is generated in your browser and exported as printable STL.</p>
     </header>
 
     <section class="group" aria-labelledby="h-model">
@@ -127,6 +127,7 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 0; }
         <button type="button" role="tab" data-cat="Props" aria-pressed="false">Props</button>
         <button type="button" role="tab" data-cat="Rocks" aria-pressed="false">Rocks</button>
         <button type="button" role="tab" data-cat="Bases" aria-pressed="false">Bases</button>
+        <button type="button" role="tab" data-cat="Rollers" aria-pressed="false">Rollers</button>
       </div>
       <label class="field" id="modelField" hidden><span class="field-top">Model</span>
         <select id="model"></select></label>
@@ -170,6 +171,22 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 0; }
         <input id="rot" type="range" min="0" max="180" step="1" value="0"></label>
       <label class="field"><span class="field-top">Pattern size <output id="o-psize"></output></span>
         <input id="psize" type="range" min="0.6" max="1.6" step="0.05" value="1"></label>
+    </section>
+
+    <section class="group" id="rollerParams" aria-labelledby="h-roller" hidden>
+      <h2 id="h-roller">Roller</h2>
+      <label class="field"><span class="field-top">Radius <output id="o-radius"></output></span>
+        <input id="radius" type="range" min="5" max="40" step="0.5" value="12"></label>
+      <p class="hint" id="repeatHint"></p>
+      <label class="field"><span class="field-top">Length <output id="o-rlen"></output></span>
+        <input id="rlen" type="range" min="10" max="150" step="1" value="40"></label>
+      <label class="field"><span class="field-top">Relief depth <output id="o-rrelief"></output></span>
+        <input id="rrelief" type="range" min="0.3" max="3" step="0.05" value="1"></label>
+      <label class="field"><span class="field-top">Pattern size <output id="o-rpsize"></output></span>
+        <input id="rpsize" type="range" min="0.5" max="3" step="0.05" value="1"></label>
+      <label class="field"><span class="field-top">Axle hole <output id="o-axle"></output></span>
+        <input id="axle" type="range" min="0" max="12" step="0.5" value="0"></label>
+      <p class="hint">The roller is the negative of the texture, mirrored like a stamp, so the clay comes out as shown in the strip beside it. Stones, tiles and pebbles are nudged in size so a whole number fit around the roller and the seam doesn't show. A hole lets you push a dowel or pencil through as a handle.</p>
     </section>
 
     <section class="group" id="rockParams" aria-labelledby="h-rock" hidden>
@@ -289,6 +306,7 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 0; }
     <div class="busy" id="busy" hidden>Generating…</div>
     <div class="hud">
       <span class="chip"><b>Size</b><span id="s-size">–</span></span>
+      <span class="chip" id="c-repeat" hidden><b>Repeats every</b><span id="s-repeat">–</span></span>
       <span class="chip"><b>Triangles</b><span id="s-tris">–</span></span>
       <span class="chip"><b>Built in</b><span id="s-time">–</span></span>
     </div>
@@ -307,7 +325,7 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 0; }
 
   // ---------- model picker ----------
   const sel = $('model');
-  const lastPick = { Trees: 'tree', Skulls: 'skull_longhorn', Ribcages: 'ribs_cattle', Props: 'barrel', Rocks: 'rock_boulder', Bases: 'base_cobble' };
+  const lastPick = { Trees: 'tree', Skulls: 'skull_longhorn', Ribcages: 'ribs_cattle', Props: 'barrel', Rocks: 'rock_boulder', Bases: 'base_cobble', Rollers: 'roller_cobble' };
   const tabScale = { Skulls: 0.25, Ribcages: 0.25, Props: 0.2 };
   const scaleHints = {
     Skulls: '1:40 is slightly heroic for 28mm, so the bones read well on the table. Strict 28mm is about 1:56.',
@@ -340,9 +358,15 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 0; }
     bays: (v) => v + (v == 1 ? ' section' : ' sections') + ' · about ' + Math.round(v * 2.35) + ' m',
     tol: (v) => '−' + (+v).toFixed(2) + ' mm', thick: (v) => (+v).toFixed(1) + ' mm', relief: (v) => '×' + (+v).toFixed(2), psize: (v) => '×' + (+v).toFixed(2), rot: (v) => Math.round(v) + '°',
     rsize: (v) => '×' + (+v).toFixed(2), rough: (v) => '×' + (+v).toFixed(1), angular: (v) => Math.round(v * 100) + '%',
+    radius: (v) => (+v).toFixed(1) + ' mm · Ø' + (2 * v).toFixed(0) + ' mm', rlen: (v) => Math.round(v) + ' mm',
+    rrelief: (v) => '×' + (+v).toFixed(2), rpsize: (v) => '×' + (+v).toFixed(2), axle: (v) => +v ? 'Ø' + (+v).toFixed(1) + ' mm' : 'none',
   };
   const paramIds = Object.keys(fmt);
-  function syncOutputs() { for (const id of paramIds) $('o-' + id).textContent = fmt[id]($(id).value); }
+  function rollerRepeat() { return 2 * Math.PI * Math.max(2, +$('radius').value - 0.5 * +$('rrelief').value); }   // same pitch radius as gen.js
+  function syncOutputs() {
+    for (const id of paramIds) $('o-' + id).textContent = fmt[id]($(id).value);
+    $('repeatHint').textContent = `One turn rolls out ${rollerRepeat().toFixed(0)} mm of clay, then the pattern repeats. A larger radius makes the repeat longer and harder to spot.`;
+  }
   function params() {
     const isTree = M[sel.value].kind === 'tree';
     if (M[sel.value].baseTopper) {
@@ -350,12 +374,17 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 0; }
       return { base: b, w: custom ? +$('cw').value : undefined, d: custom ? +$('cd').value : undefined,
         tol: +$('tol').value, thick: +$('thick').value, relief: +$('relief').value, psize: +$('psize').value, rot: +$('rot').value, quality };
     }
+    if (M[sel.value].roller) return { radius: +$('radius').value, length: +$('rlen').value, relief: +$('rrelief').value, psize: +$('rpsize').value, axle: +$('axle').value, quality };
     if (M[sel.value].rock) return { size: +$('rsize').value, rough: +$('rough').value, angular: +$('angular').value, quality };
     return isTree
       ? { height: +$('height').value, gnarl: +$('gnarl').value, thickness: +$('thickness').value, bark: +$('bark').value, minThick: +$('twig').value, quality }
       : { scale: +$('scale').value, minThick: +$('minbone').value, bays: +$('bays').value, quality };
   }
-  function showParams() { const t = M[sel.value].kind === 'tree', r = !!M[sel.value].rock, bt = !!M[sel.value].baseTopper; $('treeParams').hidden = !t; $('rockParams').hidden = !r; $('baseParams').hidden = !bt; $('boneParams').hidden = t || r || bt; $('baysField').hidden = !M[sel.value].fence; }
+  function showParams() {
+    const t = M[sel.value].kind === 'tree', r = !!M[sel.value].rock, bt = !!M[sel.value].baseTopper, ro = !!M[sel.value].roller;
+    $('treeParams').hidden = !t; $('rockParams').hidden = !r; $('baseParams').hidden = !bt; $('rollerParams').hidden = !ro;
+    $('boneParams').hidden = t || r || bt || ro; $('baysField').hidden = !M[sel.value].fence;
+  }
 
   // ---------- generation (web worker, main-thread fallback) ----------
   let worker = null, reqId = 0;
@@ -367,7 +396,8 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 0; }
         try {
           const t0 = performance.now(); const r = GEN.generate(model, seed, params);
           const P = r.positions.slice(), I = r.indices.slice();
-          self.postMessage({ id, ok: true, positions: P, indices: I, size: r.size, ms: performance.now() - t0 }, [P.buffer, I.buffer]);
+          const tr = [P.buffer, I.buffer]; if (r.roller) tr.push(r.roller.imprint.positions.buffer, r.roller.imprint.indices.buffer);
+          self.postMessage({ id, ok: true, positions: P, indices: I, size: r.size, roller: r.roller, ms: performance.now() - t0 }, tr);
         } catch (err) { self.postMessage({ id, ok: false, error: String(err && err.message || err) }); }
       };`;
     worker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
@@ -556,9 +586,29 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 0; }
   const woodMat = new THREE.MeshStandardMaterial({ color: 0x9c7a55, roughness: 0.9, metalness: 0 });
   const rockMat = new THREE.MeshStandardMaterial({ color: 0xa8957d, roughness: 1, metalness: 0 });
   const steelMat = new THREE.MeshStandardMaterial({ color: 0x9a5444, roughness: 0.7, metalness: 0.15 });
+  const resinMat = new THREE.MeshStandardMaterial({ color: 0x8e9aa2, roughness: 0.55, metalness: 0 });
+  const clayMat = new THREE.MeshStandardMaterial({ color: 0xb4a08a, roughness: 0.95, metalness: 0, side: THREE.DoubleSide });
   let mesh = null, last = null;
+  // roller preview: the clay after rolling a few turns, with a tick at the end of every turn
+  const imprint = new THREE.Mesh(new THREE.BufferGeometry(), clayMat); imprint.visible = false; scene.add(imprint);
+  const ticks = new THREE.LineSegments(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xc9a45c })); ticks.visible = false; scene.add(ticks);
+  function showRoller(R) {                                        // R: result.roller, or null to hide the preview
+    imprint.visible = ticks.visible = !!R; $('c-repeat').hidden = !R;
+    if (!R) { if (mesh) { mesh.rotation.set(0, 0, 0); mesh.position.set(0, 0, 0); } return null; }
+    const ip = R.imprint, off = -ip.size[0] / 2, g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(ip.positions, 3)); g.setIndex(new THREE.BufferAttribute(ip.indices, 1)); g.computeVertexNormals();
+    imprint.geometry.dispose(); imprint.geometry = g; imprint.position.set(off, 0, 0);
+    // roller lies on the clay with its axis along y, touching the end of the rolled strip (rolling towards +x)
+    mesh.rotation.set(-Math.PI / 2, 0, 0); mesh.position.set(off + R.stripLength, -R.length / 2, R.clayTop + R.radius);
+    const tp = [], y0 = -R.length / 2, zt = R.clayTop + R.depth + 0.05;
+    for (let k = 0; k <= R.turns; k++) { const x = off + k * R.repeat; tp.push(x, y0 - 4, zt, x, y0, zt, x, y0, zt, x, y0 + 1.5, zt); }
+    ticks.geometry.dispose(); ticks.geometry = new THREE.BufferGeometry(); ticks.geometry.setAttribute('position', new THREE.Float32BufferAttribute(tp, 3));
+    $('s-repeat').textContent = R.repeat.toFixed(1) + ' mm';
+    return [ip.size[0], R.length + 8, R.clayTop + 2 * R.radius];
+  }
   function matFor(model) {
     const m = M[model] || {};
+    if (m.roller) return resinMat;
     return m.baseTopper ? (m.ground === 'planks' ? woodMat : m.ground === 'deck' ? steelMat : rockMat) : m.kind === 'tree' ? barkMat : m.steel ? steelMat : m.wood ? woodMat : m.rock ? rockMat : boneMat;
   }
 
@@ -623,10 +673,10 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 0; }
   canvas.addEventListener('pointerup', up); canvas.addEventListener('pointercancel', up);
   canvas.addEventListener('wheel', (e) => { e.preventDefault(); orbit.dist = Math.min(600, Math.max(15, orbit.dist * Math.exp(e.deltaY * 0.0012))); needs = true; }, { passive: false });
 
-  function frameModel(size) {
+  function frameModel(size, wide) {                                // wide: long, low layouts such as a roller and its clay strip
     const r = Math.max(size[0], size[1], size[2], 20);
     orbit.target.set(0, 0, size[2] * 0.4);
-    orbit.dist = r * 2.6 + 25;
+    orbit.dist = wide ? r * 1.55 + 20 : r * 2.6 + 25;
     fig.position.set(size[0] / 2 + 16, size[1] * 0.1, 0);
   }
 
@@ -662,10 +712,12 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 0; }
       mesh = new THREE.Mesh(g, mat); mesh.userData.baseMat = mat; mesh.material = liveMaterial();
       scene.add(mesh);
       setGhost(M[model].baseTopper ? prm : null);
+      const shown = showRoller(M[model].roller ? r.roller : null) || r.size;
       const firstOfModel = !last || last.model !== model || reframe; reframe = false;
       last = { model, seed, prm, positions: r.positions, indices: r.indices };
-      if (firstOfModel && !items.length) frameModel(r.size); else if (!items.length) fig.position.set(r.size[0] / 2 + 16, r.size[1] * 0.1, 0);   // keep the camera on the scene while composing
-      $('s-size').textContent = r.size.map((v) => v.toFixed(1)).join(' × ') + ' mm';
+      if (firstOfModel && !items.length) frameModel(shown, !!M[model].roller); else if (!items.length) fig.position.set(shown[0] / 2 + 16, shown[1] * 0.1, 0);   // keep the camera on the scene while composing
+      $('s-size').textContent = M[model].roller ? `Ø${(2 * r.roller.radius).toFixed(1)} × ${r.roller.length.toFixed(0)} mm` + (r.roller.hole ? `, hole Ø${r.roller.hole.toFixed(1)}` : '')
+        : r.size.map((v) => v.toFixed(1)).join(' × ') + ' mm';
       $('s-tris').textContent = (r.indices.length / 3).toLocaleString('en-US');
       $('s-time').textContent = (r.ms / 1000).toFixed(1) + ' s';
       $('busy').hidden = true; needs = true;
@@ -691,6 +743,7 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 0; }
   baseHint();
   $('baseSize').addEventListener('change', () => { baseHint(); reframe = true; schedule(0); });
   for (const id of ['cw', 'cd']) $(id).addEventListener('change', () => { reframe = true; schedule(0); });
+  for (const id of ['radius', 'rlen']) $(id).addEventListener('change', () => { reframe = true; schedule(0); });
 
   // ---------- scene controls ----------
   $('o-sink').textContent = (+$('sink').value).toFixed(1) + ' mm';
@@ -875,8 +928,8 @@ input[type="range"] { width: 100%; accent-color: var(--accent); margin: 0; }
 
   // ---------- export ----------
   let downloads = null, dlReady = false;
-  function setExportEnabled(on) { $('saveLibPiece').disabled = !on; $('saveLibScene').disabled = !items.length; $('dlOne').disabled = !(on && downloads); $('dlBatch').disabled = !(on && downloads); $('addScene').disabled = !on; $('dlScene').disabled = !items.length || !downloads; }
-  const fileBase = (model, seed, prm) => `${model}${prm && prm.base ? '_' + (prm.base === 'custom' ? prm.w + 'x' + prm.d + 'mm' : prm.base) : ''}_seed${seed}`;
+  function setExportEnabled(on) { $('saveLibPiece').disabled = !on; $('saveLibScene').disabled = !items.length; $('dlOne').disabled = !(on && downloads); $('dlBatch').disabled = !(on && downloads); $('addScene').disabled = !on || !!(last && M[last.model].roller); $('dlScene').disabled = !items.length || !downloads; }
+  const fileBase = (model, seed, prm) => `${model}${prm && prm.base ? '_' + (prm.base === 'custom' ? prm.w + 'x' + prm.d + 'mm' : prm.base) : ''}${prm && prm.radius ? `_r${prm.radius}mm_L${prm.length}mm` : ''}_seed${seed}`;
   // Inside claude.ai the page uses the platform's download capability (which accepts .zip but not .stl).
   // Opened anywhere else (a local file, GitHub Pages), it saves files with a normal browser download.
   const inClaude = !!(window.claude && window.claude.use);
